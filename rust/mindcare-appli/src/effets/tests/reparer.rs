@@ -246,6 +246,11 @@ fn avec_la_fausse_aide_le_bouton_puis_fait_par_l_aide() {
     assert!(b.journal().contains("Aide de Mindcare : là"), "{}", b.journal());
     assert!(a(&page(&b), x::BOUTON), "pas de bouton avec l'Aide");
     b.action(ids::FAIRE, Value::Null, ecrans::ENQUETE);
+    // (le Wi-Fi : la question du mot de passe d'abord, rien de lancé avant « Oui, je l'ai »)
+    assert!(a(&page(&b), x::WIFI_QUESTION));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(aide.demandes.lock().unwrap().is_empty());
+    b.action(ids::FAIRE_OUI, Value::Null, ecrans::ENQUETE);
     // Pendant : la jauge, pas de réponses ; un clic de plus ne relance rien
     let debut = Instant::now();
     while aide.demandes.lock().unwrap().is_empty() && debut.elapsed() < Duration::from_secs(5) {
@@ -273,6 +278,7 @@ fn avec_la_fausse_aide_rate_sa_phrase_et_les_gestes() {
     aide.liberer();
     let mut b = banc_aide("test-profil-wifi", &aide);
     b.action(ids::FAIRE, Value::Null, ecrans::ENQUETE);
+    b.action(ids::FAIRE_OUI, Value::Null, ecrans::ENQUETE);
     attendre_page(&mut b, x::RATE);
     let p = page(&b);
     assert!(a(&p, phrase) && a(&p, "\"case\"") && a(&p, "\"cartes\""), "{p}");

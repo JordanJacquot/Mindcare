@@ -61,6 +61,34 @@ pub mod textes_reponse {
 }
 use textes_reponse as x;
 
+/// Les textes de la réponse gardée telle quelle (une enquête finie avec une ancienne liste de pannes).
+pub mod textes_gardee {
+    pub const SURTITRE: &str = "La réponse trouvée ce jour-là";
+    pub const TEXTE: &str = "Mindcare a reçu une nouvelle liste de pannes depuis cette enquête. Voici sa réponse telle quelle : Mindcare ne la recalcule pas.";
+    pub const REFAIRE: &str = "Refaire l'enquête";
+    pub const REFAIRE_NOTE: &str = "Pour profiter de la nouvelle liste, refais l'enquête : c'est rapide.";
+}
+
+/// Une enquête finie gardée telle quelle ([`mindcare_donnees::historique::gardee_telle_quelle`]) : sa réponse
+/// d'alors, sans rien recalculer, avec « Refaire l'enquête » et « Retour à l'accueil ».
+pub fn page_gardee(cat: &Catalogue, d: &mindcare_moteur::Objet) -> Value {
+    use textes_gardee as g;
+    let panne = cat.panne(&texte(champ(d, "Panne"))).map(|p| t(p, "Titre")).unwrap_or_default();
+    json!({
+        "titre": panne,
+        "retour": "appli",
+        "blocs": [
+            { "type": "verdict", "icone": "rapport", "couleur": "vert", "surtitre": g::SURTITRE,
+              "titre": texte(champ(d, "Titre")), "texte": g::TEXTE },
+            { "type": "note", "texte": g::REFAIRE_NOTE },
+        ],
+        "pied": [
+            { "type": "bouton", "id": ids::REFAIRE, "texte": g::REFAIRE },
+            { "type": "bouton", "id": ids::ACCUEIL, "texte": x::ACCUEIL, "style": "second" },
+        ],
+    })
+}
+
 pub fn page(etat: &Etat, cat: &Catalogue, e: &Enquete) -> Value {
     let p = etat.en_cours.panne.as_ref();
     let panne = p.map(|p| t(p, "Titre")).unwrap_or_default();

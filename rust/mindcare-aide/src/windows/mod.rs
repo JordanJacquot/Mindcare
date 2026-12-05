@@ -3,9 +3,8 @@
 //! n'en savent rien. Le cadre (canal, verrou, processus, outils) est copié de l'Aide de Nevermind
 //! (D:\Projets\Nevermind\rust\nevermind-aide\src\windows).
 //!
-//! Rien n'est lu chez l'utilisateur : ni variables d'environnement (les dossiers viennent de Windows), ni profil. Le
-//! seul programme lancé (powercfg) l'est par son chemin dans System32, sans fenêtre, avec un environnement neuf fait
-//! ici.
+//! Rien n'est lu chez l'utilisateur : ni variables d'environnement (les dossiers viennent de Windows), ni profil.
+//! Aucun programme n'est lancé.
 
 #![allow(unsafe_code)]
 
@@ -15,6 +14,7 @@ mod fichiers;
 mod ip;
 mod outils;
 mod processus;
+mod reseaux;
 mod services;
 mod verrou;
 mod wifi;
@@ -54,7 +54,6 @@ fn system32() -> String {
 /// Le PC, tel que Windows le décrit
 pub struct Windows {
     windows: String,
-    system32: String,
     racine: String,
 }
 
@@ -68,18 +67,7 @@ impl Windows {
             Some(i) => exe[..i].to_string(),
             None => exe,
         };
-        Windows { windows: dossier(false), system32: system32(), racine }
-    }
-
-    /// L'environnement du programme lancé par l'Aide (powercfg) : neuf, fait ici (rien de l'utilisateur)
-    fn environnement(&self) -> Vec<(String, String)> {
-        let w = &self.windows;
-        vec![
-            ("SystemRoot".to_string(), w.clone()),
-            ("windir".to_string(), w.clone()),
-            ("SystemDrive".to_string(), w.get(..2).unwrap_or("C:").to_string()),
-            ("PATH".to_string(), format!("{0};{w};{0}\\Wbem", self.system32)),
-        ]
+        Windows { windows: dossier(false), racine }
     }
 }
 
@@ -125,6 +113,10 @@ impl Systeme for Windows {
         wifi::lire()
     }
 
+    fn wifi_derniers(&self) -> Vec<(String, String)> {
+        reseaux::derniers()
+    }
+
     fn wifi_oublier(&self, carte: &str, profil: &str) -> Result<(), String> {
         wifi::oublier(carte, profil)
     }
@@ -141,8 +133,12 @@ impl Systeme for Windows {
         ip::redemander(index, limite)
     }
 
-    fn powercfg_par_defaut(&self) -> Result<i32, String> {
-        energie::par_defaut(&self.system32, &self.environnement())
+    fn plan_remettre(&self, guid: &str) -> Result<(), String> {
+        energie::remettre(guid)
+    }
+
+    fn plan_activer(&self, guid: &str) -> Result<(), String> {
+        energie::activer(guid)
     }
 
     fn plan_actif(&self) -> Option<String> {

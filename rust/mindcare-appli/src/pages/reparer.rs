@@ -37,6 +37,12 @@ pub mod textes {
     pub const RATE_TEXTE: &str = "Tu peux le faire toi-même avec les gestes juste en dessous.";
     pub const COCHE: &str = "Coche chaque geste une fois fait";
     pub const WINDOWS_UPDATE: &str = "Ouvrir Windows Update";
+    /// Le Wi-Fi : la question posée avant de le faire oublier (il faudra retaper son mot de passe)
+    pub const WIFI_QUESTION: &str = "As-tu le mot de passe de ton Wi-Fi sous la main ?";
+    pub const WIFI_QUESTION_NOTE: &str =
+        "Il faudra le retaper juste après. Il est souvent écrit sous ta box ou dessus.";
+    pub const WIFI_OUI: &str = "Oui, je l'ai";
+    pub const WIFI_PAS_ENCORE: &str = "Pas encore";
     pub const WINDOWS_UPDATE_RATE: &str =
         "Mindcare n'a pas pu ouvrir Windows Update. Ouvre les Paramètres (touche Windows + I), puis Windows Update.";
 }
@@ -124,9 +130,9 @@ pub fn textes_action(r: Reparation) -> TextesAction {
             Reste::Geste("Redémarre le PC, puis ouvre les Paramètres (touche Windows + I)."),
         ),
         Reparation::ProfilWifi => t(
-            "Un clic. Le PC oublie les Wi-Fi enregistrés et se déconnecte : c'est normal. Il faudra retaper le mot de passe de ton Wi-Fi : prépare-le avant (il est souvent écrit sous ta box).",
-            &["Oubli des Wi-Fi enregistrés"],
-            "Le PC a oublié les Wi-Fi enregistrés",
+            "Un clic. Le PC oublie seulement ton Wi-Fi (les autres restent) et se déconnecte : c'est normal. Il faudra retaper le mot de passe de ton Wi-Fi : prépare-le avant (il est souvent écrit sous ta box).",
+            &["Oubli de ton Wi-Fi"],
+            "Le PC a oublié ton Wi-Fi",
             "Il est déconnecté : c'est normal.",
             Reste::Geste(
                 "Reconnecte-toi : clique sur l'icône du Wi-Fi en bas à droite, choisis ton Wi-Fi et tape son mot de passe.",
@@ -140,10 +146,10 @@ pub fn textes_action(r: Reparation) -> TextesAction {
             Reste::Geste("Réessaie internet."),
         ),
         Reparation::Alimentation => t(
-            UN_CLIC,
-            &["Retour aux réglages d'alimentation d'origine"],
+            "Un clic, quelques secondes. Seul le mode d'alimentation utilisé en ce moment revient à ses réglages d'origine : les autres modes sont gardés. Si ce mode a été ajouté par une appli (par exemple Nevermind), le PC repasse en mode « Utilisation normale ».",
+            &["Retour aux réglages d'origine du mode d'alimentation"],
             "Les réglages d'alimentation sont ceux d'origine",
-            "Les réglages changés à la main sont effacés.",
+            "Les réglages changés à la main sur ce mode sont effacés. Les autres modes sont gardés.",
             Reste::Geste("Essaie de nouveau, pendant quelques jours."),
         ),
         Reparation::MisesAJour => t(
@@ -230,10 +236,40 @@ impl Etat {
         self.suivi_ici(e).is_some_and(SuiviReparation::en_cours)
     }
 
+    /// La question « As-tu le mot de passe de ton Wi-Fi sous la main ? » est posée pour cette étape-ci.
+    pub(super) fn confirmation_ici(&self, e: &Enquete) -> bool {
+        self.confirmer_wifi
+            .as_ref()
+            .is_some_and(|(diag, etape)| egal(diag, &self.en_cours.diag_id) && egal(etape, &id_etape(e)))
+    }
+
     /// « Le faire pour moi » : l'action part (une seule fois ; un clic de plus, ou pendant une autre, ne relance rien).
+    /// Pour le Wi-Fi, une question d'abord (« As-tu le mot de passe de ton Wi-Fi sous la main ? ») : l'action ne part
+    /// que sur « Oui, je l'ai » ([`Etat::reponse_confirmation`]).
     pub(super) fn faire_pour_moi(&mut self, e: &Enquete) -> Vec<Effet> {
         let deja = self.reparation.as_ref().is_some_and(SuiviReparation::en_cours) || self.suivi_ici(e).is_some();
         let Some(r) = self.reparation_possible(e).filter(|_| !deja) else { return vec![Effet::rafraichir()] };
+        if r == Reparation::ProfilWifi {
+            self.confirmer_wifi = Some((self.en_cours.diag_id.clone(), id_etape(e)));
+            return vec![Effet::rafraichir()];
+        }
+        self.lancer_reparation(e, r)
+    }
+
+    /// La réponse à la question du Wi-Fi : « Oui, je l'ai » lance l'action, « Pas encore » remet le bouton.
+    pub(super) fn reponse_confirmation(&mut self, e: &Enquete, oui: bool) -> Vec<Effet> {
+        if !self.confirmation_ici(e) {
+            return vec![Effet::rafraichir()];
+        }
+        self.confirmer_wifi = None;
+        let deja = self.reparation.as_ref().is_some_and(SuiviReparation::en_cours) || self.suivi_ici(e).is_some();
+        match self.reparation_possible(e).filter(|_| oui && !deja) {
+            Some(r) => self.lancer_reparation(e, r),
+            None => vec![Effet::rafraichir()],
+        }
+    }
+
+    fn lancer_reparation(&mut self, e: &Enquete, r: Reparation) -> Vec<Effet> {
         let etape = id_etape(e);
         self.reparation = Some(SuiviReparation {
             diag_id: self.en_cours.diag_id.clone(),
@@ -302,6 +338,7 @@ impl Etat {
 pub(super) fn blocs_test(
     possible: Option<Reparation>,
     suivi: Option<&SuiviReparation>,
+    confirmer: bool,
     manuels: Vec<Value>,
     nb_gestes: usize,
 ) -> (Vec<Value>, bool) {
@@ -363,11 +400,18 @@ pub(super) fn blocs_test(
         }
         (Some(r), None) => {
             let resume = if nb_gestes == 1 { "1 geste".to_string() } else { format!("{nb_gestes} gestes") };
-            let blocs = vec![
-                json!({ "type": "ligne", "icone": "eclair", "couleur": "P", "texte": x::PEUT,
-                        "note": textes_action(r).note, "bouton": { "id": ids::FAIRE, "texte": x::BOUTON } }),
-                json!({ "type": "repli", "titre": x::SOI_MEME, "resume": resume, "blocs": manuels }),
-            ];
+            let mut blocs = if confirmer {
+                vec![
+                    json!({ "type": "ligne", "icone": "question", "couleur": "P", "texte": x::WIFI_QUESTION,
+                            "note": x::WIFI_QUESTION_NOTE }),
+                    json!({ "type": "bouton", "id": ids::FAIRE_OUI, "texte": x::WIFI_OUI }),
+                    json!({ "type": "bouton", "id": ids::FAIRE_NON, "texte": x::WIFI_PAS_ENCORE, "style": "second" }),
+                ]
+            } else {
+                vec![json!({ "type": "ligne", "icone": "eclair", "couleur": "P", "texte": x::PEUT,
+                             "note": textes_action(r).note, "bouton": { "id": ids::FAIRE, "texte": x::BOUTON } })]
+            };
+            blocs.push(json!({ "type": "repli", "titre": x::SOI_MEME, "resume": resume, "blocs": manuels }));
             (blocs, true)
         }
         (None, None) => {
@@ -397,10 +441,19 @@ mod tests {
         // Le Wi-Fi : la personne est prévenue AVANT qu'il faudra retaper le mot de passe (aucune copie n'est gardée)
         let wifi = textes_action(Reparation::ProfilWifi);
         assert!(wifi.note.contains("retaper le mot de passe de ton Wi-Fi") && wifi.note.contains("sous ta box"));
+        // (seulement ton Wi-Fi : les autres restent)
+        assert!(wifi.note.contains("seulement ton Wi-Fi") && wifi.note.contains("les autres restent"));
+        // L'alimentation : la personne sait AVANT que seul le mode actif est remis, et ce qui arrive au mode de Nevermind
+        let alim = textes_action(Reparation::Alimentation);
+        assert!(alim.note.contains("les autres modes sont gardés") && alim.note.contains("Nevermind"), "{}", alim.note);
         // Aucun tiret long dans les textes (règle de la suite)
         for r in Reparation::TOUTES {
             let t = textes_action(r);
-            for s in [t.note, t.fait, t.fait_texte].into_iter().chain(t.etapes.iter().copied()) {
+            for s in
+                [t.note, t.fait, t.fait_texte, x::WIFI_QUESTION, x::WIFI_QUESTION_NOTE, x::WIFI_OUI, x::WIFI_PAS_ENCORE]
+                    .into_iter()
+                    .chain(t.etapes.iter().copied())
+            {
                 assert!(!s.contains(['\u{2013}', '\u{2014}']), "{s}");
             }
         }

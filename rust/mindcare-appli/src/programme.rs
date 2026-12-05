@@ -248,6 +248,21 @@ fn bloquee(mindset_exe: Option<&Path>, systeme: &mut SystemeWindows) {
     }
 }
 
+/// La fenêtre de Mindcare n'a pas pu s'ouvrir (WebView2 abîmé, disque plein...) : dit à la personne quoi faire,
+/// plutôt que de se fermer sans rien dire.
+pub const PAS_OUVERTE: &str = "Mindcare n'arrive pas à s'ouvrir sur ce PC.\n\nRedémarre le PC, puis rouvre Mindcare. \
+                               Si ça continue, utilise Mindcare sur ton téléphone.";
+
+/// Une boîte Windows simple avec [`PAS_OUVERTE`].
+#[cfg(not(feature = "essai"))]
+fn pas_ouverte() {
+    crate::windows::message::informer(PAS_OUVERTE, crate::NOM_APPLI);
+}
+
+/// Construction d'essai : aucune boîte (le journal suffit au script d'essai).
+#[cfg(feature = "essai")]
+fn pas_ouverte() {}
+
 /// Construction d'essai : aucune boîte (le script d'essai le voit au code de sortie 3).
 #[cfg(feature = "essai")]
 fn bloquee(_mindset_exe: Option<&Path>, _systeme: &mut SystemeWindows) {
@@ -420,7 +435,10 @@ pub fn lancer() -> ! {
         Ok(app) => boucle_protegee(&journal, move || {
             let _ = app.run_return(|_, _| {});
         }),
-        Err(e) => journal.ecrire(&format!("Écran : Tauri n'a pas pu démarrer ({e})")),
+        Err(e) => {
+            journal.ecrire(&format!("Écran : Tauri n'a pas pu démarrer ({e})"));
+            pas_ouverte();
+        }
     }
     // (dans tous les cas, même après un plantage sur le fil de la fenêtre : llama-server, whisper et le micro arrêtés)
     finir()
@@ -438,6 +456,7 @@ fn ouvrir_fenetre(app: &App, suite: &Path, donnees: &Path, montree: bool, journa
         Ok(x) => x,
         Err(e) => {
             journal.ecrire(&format!("Écran : la fenêtre n'a pas pu être créée ({e})"));
+            pas_ouverte();
             app.handle().exit(1);
             return;
         }

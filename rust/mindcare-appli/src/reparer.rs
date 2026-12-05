@@ -21,6 +21,9 @@ use std::time::Duration;
 use mindcare_aide_regles::demandes::Demande;
 pub use mindcare_moteur::Reparation;
 
+/// L'Aide fait déjà une réparation (sa réponse `demandes::OCCUPEE`) : dit à la personne à la place de sa phrase.
+pub const TRAVAILLE_ENCORE: &str = "Mindcare y travaille encore. Patiente une minute, puis réessaie.";
+
 /// La demande faite à l'Aide pour une action qui demande les droits administrateur (aucune pour les autres).
 pub fn action_aide(r: Reparation) -> Option<Demande> {
     match r {
@@ -32,14 +35,16 @@ pub fn action_aide(r: Reparation) -> Option<Demande> {
     }
 }
 
-/// Le temps laissé à l'Aide pour répondre à une action (après son réveil) : un peu plus que ce qu'elle se donne
-/// elle-même (ip.renouveler : 90 s au plus ; maj.vider : deux services de 60 s au plus, trois essais).
+/// Le temps laissé à l'Aide pour répondre à une action (après son réveil) : plus que ce qu'elle peut prendre au pire
+/// (ip.renouveler : 90 s au plus ; maj.vider : jusqu'à 3 essais avec 2 services arrêtés en 60 s au plus chacun, puis
+/// 2 services relancés en 60 s au plus chacun, soit 8 minutes, plus l'effacement d'un ancien dossier mis de côté :
+/// 10 minutes). Passé ce temps, Mindcare dit qu'elle n'a pas pu le faire alors que l'Aide pourrait finir plus tard.
 pub fn delai_aide(d: Demande) -> Duration {
     Duration::from_secs(match d {
         Demande::WifiOublier => 15,
         Demande::IpRenouveler => 120,
         Demande::EnergieParDefaut => 20,
-        Demande::MajVider => 180,
+        Demande::MajVider => 600,
         Demande::Bonjour | Demande::Journal => 5,
     })
 }
@@ -195,6 +200,9 @@ pub fn derouler(r: Reparation, executeur: &dyn Executeur, aide: &dyn AideAdmin, 
         let ligne = format!("Le faire pour moi ({}) : par l'Aide de Mindcare ({})", r.id(), d.nom());
         noter(suivi, |a| a.journal.push(ligne.clone()));
         let (resultat, journal_aide) = aide.faire(d, delai_aide(d));
+        // (déjà occupée par une réparation, souvent la même encore en cours : « Mindcare y travaille encore »)
+        let resultat = resultat
+            .map_err(|e| if e == mindcare_aide_regles::demandes::OCCUPEE { TRAVAILLE_ENCORE.to_string() } else { e });
         noter(suivi, |a| {
             a.journal.extend(journal_aide.into_iter().map(|l| format!("Aide : {l}")));
             match &resultat {
@@ -457,7 +465,7 @@ mod tests {
             (Reparation::ProfilWifi, Demande::WifiOublier, 15),
             (Reparation::AdresseIp, Demande::IpRenouveler, 120),
             (Reparation::Alimentation, Demande::EnergieParDefaut, 20),
-            (Reparation::MisesAJour, Demande::MajVider, 180),
+            (Reparation::MisesAJour, Demande::MajVider, 600),
         ];
         for r in Reparation::TOUTES {
             assert_eq!(action_aide(r).is_some(), r.admin(), "{r:?}");
@@ -489,6 +497,16 @@ mod tests {
         let a = s.lock().unwrap().clone();
         assert_eq!(a.fin, Some(Err("Ce PC n'a pas de Wi-Fi : il n'y a rien à oublier.".into())));
         assert!(a.journal.last().unwrap().ends_with(", raté (Ce PC n'a pas de Wi-Fi : il n'y a rien à oublier.)"));
+        // Occupée par une réparation en cours : « Mindcare y travaille encore »
+        let aide = FausseAide {
+            demandes: Mutex::new(Vec::new()),
+            reponse: Err(mindcare_aide_regles::demandes::OCCUPEE.into()),
+        };
+        let s = Mutex::new(Avancement::default());
+        derouler(Reparation::MisesAJour, &faux(vec![]), &aide, &s);
+        assert_eq!(s.lock().unwrap().fin, Some(Err(TRAVAILLE_ENCORE.into())));
+        // Le délai de maj.vider couvre le pire cas de l'Aide (3 essais de 2 arrêts de 60 s, 2 relances de 60 s)
+        assert!(delai_aide(Demande::MajVider) >= Duration::from_secs(3 * 2 * 60 + 2 * 60 + 60));
         // Les actions sans droits administrateur ne passent jamais par l'Aide
         let aide = FausseAide { demandes: Mutex::new(Vec::new()), reponse: Ok(serde_json::Value::Null) };
         let s = Mutex::new(Avancement::default());

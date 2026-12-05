@@ -6,7 +6,10 @@
 use super::outils::{fonction, guid_texte, texte};
 use crate::systeme::CarteWifi;
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::NetworkManagement::WiFi::{WLAN_INTERFACE_INFO_LIST, WLAN_PROFILE_INFO_LIST};
+use windows::Win32::NetworkManagement::WiFi::{
+    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WLAN_PROFILE_INFO_LIST, wlan_interface_state_connected,
+    wlan_intf_opcode_current_connection,
+};
 use windows::core::{GUID, HSTRING, PCWSTR};
 
 type Ouvrir = unsafe extern "system" fn(u32, *const core::ffi::c_void, *mut u32, *mut HANDLE) -> u32;
@@ -16,6 +19,15 @@ type Profils =
     unsafe extern "system" fn(HANDLE, *const GUID, *const core::ffi::c_void, *mut *mut WLAN_PROFILE_INFO_LIST) -> u32;
 type Oublier = unsafe extern "system" fn(HANDLE, *const GUID, PCWSTR, *const core::ffi::c_void) -> u32;
 type Liberer = unsafe extern "system" fn(*const core::ffi::c_void);
+type Requete = unsafe extern "system" fn(
+    HANDLE,
+    *const GUID,
+    i32,
+    *const core::ffi::c_void,
+    *mut u32,
+    *mut *mut core::ffi::c_void,
+    *mut i32,
+) -> u32;
 
 /// Les fonctions de wlanapi.dll
 struct Wlan {
@@ -25,6 +37,7 @@ struct Wlan {
     profils: Profils,
     oublier: Oublier,
     liberer: Liberer,
+    requete: Requete,
 }
 
 /// Le service WLAN ne tourne pas (ERROR_SERVICE_NOT_ACTIVE) ou n'existe pas (ERROR_SERVICE_DOES_NOT_EXIST)
@@ -41,6 +54,7 @@ fn wlan() -> Option<Wlan> {
             profils: std::mem::transmute::<unsafe extern "system" fn() -> isize, Profils>(f(b"WlanGetProfileList\0")?),
             oublier: std::mem::transmute::<unsafe extern "system" fn() -> isize, Oublier>(f(b"WlanDeleteProfile\0")?),
             liberer: std::mem::transmute::<unsafe extern "system" fn() -> isize, Liberer>(f(b"WlanFreeMemory\0")?),
+            requete: std::mem::transmute::<unsafe extern "system" fn() -> isize, Requete>(f(b"WlanQueryInterface\0")?),
         })
     }
 }
@@ -90,7 +104,14 @@ pub fn lire() -> Result<Option<Vec<CarteWifi>>, String> {
         let mut erreur = None;
         for i in infos {
             match profils(&w, &s, &i.InterfaceGuid) {
-                Ok(p) => cartes.push(CarteWifi { id: guid_texte(&i.InterfaceGuid), profils: p }),
+                Ok(p) => {
+                    let connecte = if i.isState == wlan_interface_state_connected {
+                        connexion(&w, &s, &i.InterfaceGuid)
+                    } else {
+                        None
+                    };
+                    cartes.push(CarteWifi { id: guid_texte(&i.InterfaceGuid), profils: p, connecte })
+                }
                 Err(e) => erreur = Some(e),
             }
         }
@@ -121,8 +142,38 @@ fn profils(w: &Wlan, s: &Session, carte: &GUID) -> Result<Vec<String>, String> {
     }
 }
 
+/// Le nom du Wi-Fi (son profil) auquel cette carte est connectée, s'il y en a un
+fn connexion(w: &Wlan, s: &Session, carte: &GUID) -> Option<String> {
+    let mut taille = 0u32;
+    let mut donnees: *mut core::ffi::c_void = std::ptr::null_mut();
+    let mut genre = 0i32;
+    // SAFETY : Windows rend une WLAN_CONNECTION_ATTRIBUTES (taille vérifiée), lue puis libérée par WlanFreeMemory
+    unsafe {
+        let r = (w.requete)(
+            s.h,
+            carte,
+            wlan_intf_opcode_current_connection.0,
+            std::ptr::null(),
+            &mut taille,
+            &mut donnees,
+            &mut genre,
+        );
+        if r != 0 || donnees.is_null() {
+            return None;
+        }
+        let nom = if taille as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+            let a = &*(donnees as *const WLAN_CONNECTION_ATTRIBUTES);
+            Some(texte(&a.strProfileName)).filter(|n| !n.is_empty())
+        } else {
+            None
+        };
+        (w.liberer)(donnees);
+        nom
+    }
+}
+
 /// Le GUID d'une carte, depuis son texte (« 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 »)
-fn guid(t: &str) -> Option<GUID> {
+pub(super) fn guid(t: &str) -> Option<GUID> {
     let h: String = t.chars().filter(|c| *c != '-').collect();
     if h.len() != 32 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;

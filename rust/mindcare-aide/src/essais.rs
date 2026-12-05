@@ -27,10 +27,14 @@ pub struct Reglage {
     pub cartes_apres: Vec<Carte>,
     pub ip_rendre: Result<(), String>,
     pub ip_redemander: Result<(), String>,
-    pub powercfg: Result<i32, String>,
-    /// powercfg fait paniquer l'Aide (une erreur interne)
-    pub powercfg_panique: bool,
-    pub plans: VecDeque<String>,
+    /// Les Wi-Fi déjà connectés, notés par Windows : (nom, date)
+    pub wifi_derniers: Vec<(String, String)>,
+    /// Les modes d'alimentation qui ont des réglages d'origine (les autres : remise refusée)
+    pub plans_origine: Vec<String>,
+    /// Remettre un mode fait paniquer l'Aide (une erreur interne)
+    pub energie_panique: bool,
+    /// Le mode actif
+    pub plan: Option<String>,
     /// Les services qui tournent
     pub services: HashMap<String, bool>,
     /// Les services qui ne s'arrêtent pas
@@ -54,9 +58,14 @@ impl Default for Reglage {
             cartes_apres: Vec::new(),
             ip_rendre: Ok(()),
             ip_redemander: Ok(()),
-            powercfg: Ok(0),
-            powercfg_panique: false,
-            plans: VecDeque::new(),
+            wifi_derniers: Vec::new(),
+            plans_origine: vec![
+                "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
+                "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".into(),
+                "a1841308-3541-4fab-bc81-f71556f20b4a".into(),
+            ],
+            energie_panique: false,
+            plan: Some("381b4222-f694-41f0-9685-ff5bb260df2e".into()),
             services: [("wuauserv".to_string(), true), ("bits".to_string(), true)].into(),
             bloques: Vec::new(),
             sans_relance: Vec::new(),
@@ -153,6 +162,10 @@ impl Systeme for FauxPc {
         self.noter("wifi".into());
         self.r().wifi.clone()
     }
+    fn wifi_derniers(&self) -> Vec<(String, String)> {
+        self.noter("wifi derniers".into());
+        self.r().wifi_derniers.clone()
+    }
     fn wifi_oublier(&self, carte: &str, profil: &str) -> Result<(), String> {
         self.noter(format!("oublier {carte} {profil}"));
         if self.r().wifi_gardes.iter().any(|g| g == profil) { Err("erreur 5".into()) } else { Ok(()) }
@@ -171,15 +184,20 @@ impl Systeme for FauxPc {
         self.noter(format!("redemander {index} ({} s au plus)", limite.as_millis().div_ceil(1000)));
         self.r().ip_redemander.clone()
     }
-    fn powercfg_par_defaut(&self) -> Result<i32, String> {
-        self.noter("powercfg".into());
-        if self.r().powercfg_panique {
+    fn plan_remettre(&self, guid: &str) -> Result<(), String> {
+        self.noter(format!("remettre {guid}"));
+        if self.r().energie_panique {
             panic!("panique d'essai");
         }
-        self.r().powercfg.clone()
+        if self.r().plans_origine.iter().any(|p| p == guid) { Ok(()) } else { Err("erreur 2".into()) }
+    }
+    fn plan_activer(&self, guid: &str) -> Result<(), String> {
+        self.noter(format!("activer {guid}"));
+        self.r().plan = Some(guid.into());
+        Ok(())
     }
     fn plan_actif(&self) -> Option<String> {
-        self.r().plans.pop_front()
+        self.r().plan.clone()
     }
     fn dossier_windows(&self) -> String {
         WINDOWS.into()
@@ -299,11 +317,13 @@ impl Systeme for FauxHote {
         chemin_processus(pid: i64) -> String;
         compte_processus(pid: i64) -> String;
         wifi() -> Result<Option<Vec<CarteWifi>>, String>;
+        wifi_derniers() -> Vec<(String, String)>;
         wifi_oublier(carte: &str, profil: &str) -> Result<(), String>;
         cartes() -> Result<Vec<Carte>, String>;
         ip_rendre(index: u32) -> Result<(), String>;
         ip_redemander(index: u32, limite: Duration) -> Result<(), String>;
-        powercfg_par_defaut() -> Result<i32, String>;
+        plan_remettre(guid: &str) -> Result<(), String>;
+        plan_activer(guid: &str) -> Result<(), String>;
         plan_actif() -> Option<String>;
         dossier_windows() -> String;
         service_tourne(nom: &str) -> Result<bool, String>;

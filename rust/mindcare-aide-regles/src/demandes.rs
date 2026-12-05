@@ -18,11 +18,11 @@ pub enum Demande {
     Bonjour,
     /// Les lignes de son journal (gardé en mémoire), que Mindcare recopie dans le sien
     Journal,
-    /// Faire oublier tous les Wi-Fi enregistrés
+    /// Faire oublier le Wi-Fi en cause (celui auquel le PC est connecté, ou le dernier), choisi par l'Aide elle-même
     WifiOublier,
     /// Rendre puis redemander l'adresse des cartes réseau réglées en automatique
     IpRenouveler,
-    /// Remettre les réglages d'alimentation d'origine (`powercfg -restoredefaultschemes`)
+    /// Remettre le mode d'alimentation actif à ses réglages d'origine (les autres modes ne sont pas touchés)
     EnergieParDefaut,
     /// Mettre de côté les mises à jour téléchargées (dossier SoftwareDistribution)
     MajVider,

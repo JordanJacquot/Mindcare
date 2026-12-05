@@ -210,6 +210,12 @@ pub struct Etat {
     pub avant_pc: Option<String>,
     /// « Le faire pour moi » : l'action lancée (une seule à la fois), gardée tant qu'elle tourne
     pub reparation: Option<SuiviReparation>,
+    /// « Le faire pour moi » du Wi-Fi : la question « As-tu le mot de passe de ton Wi-Fi sous la main ? » posée pour
+    /// cette enquête et cette étape (l'action ne part que sur « Oui, je l'ai »)
+    pub confirmer_wifi: Option<(String, String)>,
+    /// Une enquête finie gardée, montrée telle quelle (enregistrée avec une autre liste de pannes : jamais
+    /// recalculée), tant qu'aucune autre enquête n'est commencée
+    pub gardee: Option<Objet>,
     /// L'Aide de Mindcare est là (sa tâche SYSTEM et MindcareAide.exe, lus par effets.rs) : les 4 actions qui demandent
     /// les droits administrateur ont alors leur bouton. Non au départ.
     pub aide_admin: bool,
@@ -263,7 +269,11 @@ impl Etat {
                 pages.insert(ecrans::ENQUETE.into(), reponse::page(self, cat, &e));
                 pages.insert(ecrans::REPARATEUR.into(), reparateur::page(self, cat));
             }
-            None => {}
+            None => {
+                if let Some(d) = &self.gardee {
+                    pages.insert(ecrans::ENQUETE.into(), reponse::page_gardee(cat, d));
+                }
+            }
         }
         if let Some(p) = &self.aides.pour_etre_sur {
             pages.insert(POUR_ETRE_SUR.into(), aides::page_pour_etre_sur(p));
@@ -330,6 +340,8 @@ impl Etat {
     fn nouvelle_page_enquete(&mut self) {
         self.gestes.clear();
         self.commande = None;
+        self.confirmer_wifi = None;
+        self.gardee = None;
         self.oublier_reparation_finie();
         self.nouveau_rapport();
     }

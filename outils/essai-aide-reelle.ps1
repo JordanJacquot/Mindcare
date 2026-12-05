@@ -17,7 +17,8 @@
 #   2. son Mindset.exe trouve la tâche (presente), la réveille, et « aide.bonjour » répond : SYSTEM, session 0, une
 #      seule Aide, qui s'arrête seule une fois Mindcare fermé
 #   3. un autre compte (Bruno) : ni la tâche ni le canal ; un autre programme d'Élodie : refusé, noté au journal
-#   4. energie.par-defaut : un mode d'alimentation ajouté avant a disparu après, un mode d'origine de Windows actif
+#   4. energie.par-defaut : un mode d'alimentation ajouté avant (comme celui de Nevermind) est GARDÉ, « Utilisation
+#      normale » remise d'origine et active ; puis un mode d'origine actif est remis tel quel et reste actif
 #   5. maj.vider deux fois (la seconde avec un .old déjà là) : dossier mis de côté, services comme avant
 #   6. wifi.oublier sur une machine sans Wi-Fi : réponse propre
 #   7. ip.renouveler (en dernier dans le workflow : la machine perd le réseau un instant) : nouvelle adresse, réseau revenu
@@ -47,7 +48,7 @@ $ProgrammesC = Join-Path $env:ProgramFiles 'Mindset'
 $MindcareC = Join-Path $ProgrammesC 'Mindcare'
 $ClientAilleurs = Join-Path $Racine 'appli\client_aide.exe'  # le même client, hors du dossier de Mindcare
 $Equilibre = '381b4222-f694-41f0-9685-ff5bb260df2e'          # « Utilisation normale », le mode d'origine de Windows
-# Les modes d'origine de Windows. Après « powercfg -restoredefaultschemes », le mode actif est celui de l'édition :
+# Les modes d'origine de Windows. Le mode actif de départ dépend de l'édition :
 # « Utilisation normale » sur un PC, « Performances élevées » sur Windows Server (les machines de GitHub).
 $ModesOrigine = @($Equilibre, '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', 'a1841308-3541-4fab-bc81-f71556f20b4a')
 $Windows = [Environment]::GetFolderPath('Windows')
@@ -352,7 +353,7 @@ function Test-Cas3 {
 # 4. energie.par-defaut
 # =====================================================================================================================
 function Test-Cas4 {
-    Write-Partie '4. Réglages d''alimentation d''origine : le mode ajouté avant a disparu, « Utilisation normale » actif'
+    Write-Partie '4. Réglages d''alimentation d''origine : seulement le mode actif, le mode ajouté avant est gardé'
     Reset-Machine
     $e = Get-Compte $NomElodie
     $null = Install-Mindcare $e.Sid
@@ -362,12 +363,21 @@ function Test-Cas4 {
     Test-Cas "un mode ajouté pour l'essai ($perso), actif" { $perso -and ((& $Powercfg -getactivescheme) -join ' ') -match $perso }
     $s = Invoke-Client $e @('actions', 'energie.par-defaut')
     $r = Get-Reponse $s 'energie.par-defaut'
-    Test-Cas 'l''Aide répond : fait, powercfg code 0, un mode d''origine de Windows actif' { $r.ok -eq $true -and [int]$r.r.code -eq 0 -and $ModesOrigine -contains [string]$r.r.actif_apres }
-    Test-Cas 'le mode ajouté a disparu, un mode d''origine de Windows est actif' {
+    Write-Host "         | réponse : $($r | ConvertTo-Json -Compress -Depth 5)" -ForegroundColor DarkGray
+    Test-Cas 'l''Aide répond : fait, un mode d''origine de Windows actif' { $r.ok -eq $true -and $ModesOrigine -contains [string]$r.r.actif_apres }
+    Test-Cas 'le mode ajouté est toujours là (rien d''effacé), un mode d''origine de Windows est actif' {
         $liste = (& $Powercfg -list) -join ' '
         $actif = (& $Powercfg -getactivescheme) -join ' '
-        $liste -notmatch $perso -and @($ModesOrigine | Where-Object { $actif -match $_ }).Count -eq 1
+        $liste -match $perso -and @($ModesOrigine | Where-Object { $actif -match $_ }).Count -eq 1
     }
+    # Un mode d'origine actif : remis tel quel, il reste actif, le mode ajouté reste là
+    $actifAvant = [string]$r.r.actif_apres
+    $s = Invoke-Client $e @('actions', 'energie.par-defaut')
+    $r = Get-Reponse $s 'energie.par-defaut'
+    Test-Cas 'un mode d''origine actif : remis, il reste actif, le mode ajouté toujours là' {
+        $r.ok -eq $true -and [string]$r.r.remis -eq $actifAvant -and [string]$r.r.actif_apres -eq $actifAvant -and ((& $Powercfg -list) -join ' ') -match $perso
+    }
+    & $Powercfg -delete $perso | Out-Null
 }
 
 # =====================================================================================================================
@@ -401,7 +411,7 @@ function Test-Cas5 {
 # 6. wifi.oublier sans Wi-Fi
 # =====================================================================================================================
 function Test-Cas6 {
-    Write-Partie '6. Faire oublier les Wi-Fi sur une machine sans Wi-Fi : une réponse propre'
+    Write-Partie '6. Faire oublier le Wi-Fi sur une machine sans Wi-Fi : une réponse propre'
     Reset-Machine
     $e = Get-Compte $NomElodie
     $null = Install-Mindcare $e.Sid

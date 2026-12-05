@@ -3,7 +3,7 @@
 //! Rien ici ne vient de la demande : aucune action ne prend de paramètre. Chaque étape va au journal de l'Aide, que
 //! Mindcare recopie dans le sien. Un échec rend une phrase simple, montrée telle quelle à la personne.
 
-use crate::systeme::{Entree, Systeme};
+use crate::systeme::{CarteWifi, Entree, Systeme};
 use mindcare_aide_regles::demandes::{Demande, VERSION};
 use mindcare_aide_regles::{cartes, maj};
 use serde_json::{Value, json};
@@ -26,7 +26,9 @@ pub mod phrases {
     pub const SANS_WIFI: &str = "Ce PC n'a pas de Wi-Fi : il n'y a rien à oublier.";
     pub const WIFI_ILLISIBLE: &str = "Mindcare n'a pas pu lire les Wi-Fi enregistrés sur ce PC.";
     pub const WIFI_RESTES: &str =
-        "Windows n'a pas voulu oublier certains Wi-Fi (souvent ceux réglés par une entreprise ou une école).";
+        "Windows n'a pas voulu oublier ce Wi-Fi (souvent un Wi-Fi réglé par une entreprise ou une école).";
+    pub const WIFI_INCONNU: &str =
+        "Mindcare n'a pas trouvé le Wi-Fi de ce PC. Connecte-toi à ton Wi-Fi, puis réessaie.";
     pub const SANS_CARTE: &str =
         "Mindcare n'a trouvé aucune connexion réglée en automatique sur ce PC : il n'y a pas d'adresse à redemander.";
     pub const CARTES_ILLISIBLES: &str = "Mindcare n'a pas pu lire les connexions de ce PC.";
@@ -51,8 +53,22 @@ pub fn faire(d: Demande, s: &dyn Systeme, etat: &EtatAide, noter: &dyn Fn(&str))
     }
 }
 
-/// `wifi.oublier` : chaque Wi-Fi enregistré, sur chaque carte Wi-Fi, oublié par Windows. Aucune copie gardée : la
-/// personne retape le mot de passe de son Wi-Fi (Mindcare le dit avant).
+/// Le Wi-Fi en cause, à oublier : celui auquel une carte Wi-Fi est connectée ; sinon le dernier auquel le PC s'est
+/// connecté (d'après la liste des réseaux de Windows), s'il est encore enregistré sur une carte. Aucun : rien à oublier.
+/// Le nom rendu est toujours exactement celui d'un Wi-Fi enregistré (jamais un texte venu d'ailleurs).
+pub fn wifi_en_cause(cartes: &[CarteWifi], derniers: &[(String, String)]) -> Option<String> {
+    let enregistre = |nom: &str| cartes.iter().any(|c| c.profils.iter().any(|p| p == nom));
+    if let Some(n) = cartes.iter().filter_map(|c| c.connecte.as_deref()).find(|n| enregistre(n)) {
+        return Some(n.to_string());
+    }
+    let mut connus: Vec<&(String, String)> = derniers.iter().filter(|(n, _)| enregistre(n)).collect();
+    connus.sort_by(|a, b| b.1.cmp(&a.1));
+    connus.first().map(|(n, _)| n.clone())
+}
+
+/// `wifi.oublier` : SEULEMENT le Wi-Fi en cause ([`wifi_en_cause`]) est oublié par Windows, sur chaque carte qui
+/// l'a enregistré ; les autres Wi-Fi restent. Aucune copie gardée : la personne retape le mot de passe de son Wi-Fi
+/// (Mindcare lui demande avant si elle l'a sous la main).
 fn wifi_oublier(s: &dyn Systeme, noter: &dyn Fn(&str)) -> Result<Value, String> {
     let cartes = match s.wifi() {
         Ok(Some(c)) if !c.is_empty() => c,
@@ -65,27 +81,32 @@ fn wifi_oublier(s: &dyn Systeme, noter: &dyn Fn(&str)) -> Result<Value, String> 
             return Err(phrases::WIFI_ILLISIBLE.into());
         }
     };
-    let mut supprimes = 0;
-    let mut restes = Vec::new();
-    for c in &cartes {
-        noter(&format!("wifi.oublier : carte {}, {} Wi-Fi enregistré(s)", c.id, c.profils.len()));
-        for p in &c.profils {
-            match s.wifi_oublier(&c.id, p) {
-                Ok(()) => {
-                    supprimes += 1;
-                    noter(&format!("wifi.oublier : « {p} » oublié"));
-                }
-                Err(e) => {
-                    noter(&format!("wifi.oublier : « {p} » gardé par Windows ({e})"));
-                    restes.push(p.clone());
-                }
+    let derniers = if cartes.iter().any(|c| c.connecte.is_some()) { Vec::new() } else { s.wifi_derniers() };
+    let Some(nom) = wifi_en_cause(&cartes, &derniers) else {
+        noter(&format!(
+            "wifi.oublier : aucun Wi-Fi connecté ni connu de Windows parmi les {} enregistré(s), rien d'oublié",
+            cartes.iter().map(|c| c.profils.len()).sum::<usize>()
+        ));
+        return Err(phrases::WIFI_INCONNU.into());
+    };
+    let mut oublie = false;
+    let mut garde = false;
+    for c in cartes.iter().filter(|c| c.profils.contains(&nom)) {
+        match s.wifi_oublier(&c.id, &nom) {
+            Ok(()) => {
+                oublie = true;
+                noter(&format!("wifi.oublier : « {nom} » oublié (carte {})", c.id));
+            }
+            Err(e) => {
+                garde = true;
+                noter(&format!("wifi.oublier : « {nom} » gardé par Windows (carte {}, {e})", c.id));
             }
         }
     }
-    if !restes.is_empty() {
+    if garde || !oublie {
         return Err(phrases::WIFI_RESTES.into());
     }
-    Ok(json!({ "supprimes": supprimes, "restes": restes, "wifi": true }))
+    Ok(json!({ "oublie": nom, "wifi": true }))
 }
 
 /// `ip.renouveler` : pour chaque carte réglée en automatique avec une box (`cartes::a_renouveler`), l'adresse rendue
@@ -145,20 +166,46 @@ fn ip_renouveler(s: &dyn Systeme, noter: &dyn Fn(&str)) -> Result<Value, String>
     Ok(json!({ "cartes": rendu }))
 }
 
-/// `energie.par-defaut` : `powercfg -restoredefaultschemes` (les modes d'origine de Windows, « Utilisation normale »
-/// actif ; les modes ajoutés à la main ou par une autre appli sont effacés).
+/// « Utilisation normale », le mode d'origine de Windows
+pub const EQUILIBRE: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+
+/// `energie.par-defaut` : SEULEMENT le mode d'alimentation actif est remis à ses réglages d'origine, puis réappliqué.
+/// Les autres modes (celui de Nevermind, celui du fabricant du PC...) ne sont jamais effacés. Un mode actif sans
+/// réglages d'origine (ajouté par une appli) : « Utilisation normale » est remis à ses réglages d'origine et devient
+/// le mode actif, le mode ajouté reste dans la liste. Jamais `powercfg -restoredefaultschemes` (il efface tous les
+/// modes ajoutés).
 fn energie_par_defaut(s: &dyn Systeme, noter: &dyn Fn(&str)) -> Result<Value, String> {
-    let avant = s.plan_actif().unwrap_or_default();
-    let code = s.powercfg_par_defaut().map_err(|e| {
-        noter(&format!("energie.par-defaut : powercfg non lancé ({e})"));
-        phrases::ENERGIE.to_string()
-    })?;
-    let apres = s.plan_actif().unwrap_or_default();
-    noter(&format!("energie.par-defaut : powercfg code {code}, mode actif {avant} avant, {apres} après"));
-    if code != 0 {
+    let Some(avant) = s.plan_actif() else {
+        noter("energie.par-defaut : mode actif illisible");
+        return Err(phrases::ENERGIE.into());
+    };
+    let remis = match s.plan_remettre(&avant) {
+        Ok(()) => {
+            noter(&format!("energie.par-defaut : mode actif {avant} remis à ses réglages d'origine"));
+            avant.clone()
+        }
+        Err(e) if !avant.eq_ignore_ascii_case(EQUILIBRE) => {
+            noter(&format!(
+                "energie.par-defaut : mode actif {avant} sans réglages d'origine ({e}), gardé ; « Utilisation normale » à la place"
+            ));
+            if let Err(e) = s.plan_remettre(EQUILIBRE) {
+                noter(&format!("energie.par-defaut : « Utilisation normale » pas remis ({e})"));
+                return Err(phrases::ENERGIE.into());
+            }
+            EQUILIBRE.to_string()
+        }
+        Err(e) => {
+            noter(&format!("energie.par-defaut : mode actif {avant} pas remis ({e})"));
+            return Err(phrases::ENERGIE.into());
+        }
+    };
+    if let Err(e) = s.plan_activer(&remis) {
+        noter(&format!("energie.par-defaut : mode {remis} pas rendu actif ({e})"));
         return Err(phrases::ENERGIE.into());
     }
-    Ok(json!({ "actif_apres": apres, "code": code }))
+    let apres = s.plan_actif().unwrap_or_default();
+    noter(&format!("energie.par-defaut : mode actif {avant} avant, {apres} après"));
+    Ok(json!({ "actif_avant": avant, "actif_apres": apres, "remis": remis }))
 }
 
 /// `maj.vider` : voir `mindcare_aide_regles::maj`. Les services sont arrêtés, le dossier renommé (3 essais), puis les

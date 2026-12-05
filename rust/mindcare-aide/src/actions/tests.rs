@@ -26,19 +26,62 @@ fn bonjour() {
     assert!(pc.appels().is_empty());
 }
 
+fn carte_wifi(id: &str, profils: &[&str], connecte: Option<&str>) -> CarteWifi {
+    CarteWifi {
+        id: id.into(),
+        profils: profils.iter().map(|p| p.to_string()).collect(),
+        connecte: connecte.map(Into::into),
+    }
+}
+
 #[test]
-fn wifi_oublie_tout_sans_copie() {
+fn wifi_oublie_seulement_celui_qui_est_connecte() {
     let pc = FauxPc::nouveau(Reglage {
         wifi: Ok(Some(vec![
-            CarteWifi { id: "a".into(), profils: vec!["Box-1234".into(), "Café".into()] },
-            CarteWifi { id: "b".into(), profils: vec!["Box-1234".into()] },
+            carte_wifi("a", &["Bureau", "Box-1234", "Café"], Some("Box-1234")),
+            carte_wifi("b", &["Box-1234", "Téléphone"], None),
         ])),
         ..Reglage::default()
     });
     let (r, j) = faire_sur(&pc, Demande::WifiOublier);
-    assert_eq!(r.unwrap(), json!({ "supprimes": 3, "restes": [], "wifi": true }));
-    assert_eq!(pc.appels(), ["wifi", "oublier a Box-1234", "oublier a Café", "oublier b Box-1234"]);
-    assert!(j.iter().any(|l| l == "wifi.oublier : « Café » oublié"), "{j:?}");
+    assert_eq!(r.unwrap(), json!({ "oublie": "Box-1234", "wifi": true }));
+    // (les autres Wi-Fi restent : ni « Bureau », ni « Café », ni « Téléphone »)
+    assert_eq!(pc.appels(), ["wifi", "oublier a Box-1234", "oublier b Box-1234"]);
+    assert!(j.iter().any(|l| l == "wifi.oublier : « Box-1234 » oublié (carte a)"), "{j:?}");
+}
+
+#[test]
+fn wifi_pas_connecte_le_dernier_connu() {
+    // Déconnecté : le dernier Wi-Fi auquel le PC s'est connecté, s'il est encore enregistré
+    let pc = FauxPc::nouveau(Reglage {
+        wifi: Ok(Some(vec![carte_wifi("a", &["Box-1234", "Café"], None)])),
+        wifi_derniers: vec![
+            ("Café".into(), "2026-10-02T09:00:00".into()),
+            ("Hôtel".into(), "2026-11-20T09:00:00".into()),
+            ("Box-1234".into(), "2026-11-13T21:10:00".into()),
+        ],
+        ..Reglage::default()
+    });
+    let (r, _) = faire_sur(&pc, Demande::WifiOublier);
+    assert_eq!(r.unwrap()["oublie"], "Box-1234");
+    assert_eq!(pc.appels(), ["wifi", "wifi derniers", "oublier a Box-1234"]);
+    // Aucun connu : rien n'est oublié
+    let pc = FauxPc::nouveau(Reglage {
+        wifi: Ok(Some(vec![carte_wifi("a", &["Box-1234", "Café"], None)])),
+        wifi_derniers: vec![("Hôtel".into(), "2026-11-20T09:00:00".into())],
+        ..Reglage::default()
+    });
+    assert_eq!(faire_sur(&pc, Demande::WifiOublier).0, Err(phrases::WIFI_INCONNU.into()));
+    assert!(!pc.appels().iter().any(|a| a.starts_with("oublier")));
+}
+
+#[test]
+fn wifi_en_cause_jamais_un_nom_inconnu() {
+    // Connecté à un Wi-Fi sans profil enregistré (rare) : le dernier connu enregistré, jamais ce nom-là
+    let cartes = [carte_wifi("a", &["Maison"], Some("Inconnu\" & del *"))];
+    assert_eq!(wifi_en_cause(&cartes, &[]), None);
+    assert_eq!(wifi_en_cause(&cartes, &[("Maison".into(), "2026-01-01T00:00:00".into())]), Some("Maison".into()));
+    assert_eq!(wifi_en_cause(&[], &[("Maison".into(), "2026-01-01T00:00:00".into())]), None);
 }
 
 #[test]
@@ -55,15 +98,15 @@ fn wifi_les_echecs_sont_clairs() {
     let (r, j) = faire_sur(&pc, Demande::WifiOublier);
     assert_eq!(r, Err(phrases::WIFI_ILLISIBLE.into()));
     assert!(j[0].contains("erreur 5"));
-    // Un Wi-Fi réglé par l'entreprise : les autres sont oubliés quand même, la réponse le dit
+    // Un Wi-Fi réglé par l'entreprise : Windows refuse, la réponse le dit
     let pc = FauxPc::nouveau(Reglage {
-        wifi: Ok(Some(vec![CarteWifi { id: "a".into(), profils: vec!["Bureau".into(), "Maison".into()] }])),
+        wifi: Ok(Some(vec![carte_wifi("a", &["Bureau", "Maison"], Some("Bureau"))])),
         wifi_gardes: vec!["Bureau".into()],
         ..Reglage::default()
     });
     let (r, _) = faire_sur(&pc, Demande::WifiOublier);
     assert_eq!(r, Err(phrases::WIFI_RESTES.into()));
-    assert!(pc.appels().contains(&"oublier a Maison".to_string()));
+    assert_eq!(pc.appels(), ["wifi", "oublier a Bureau"]);
 }
 
 #[test]
@@ -113,20 +156,32 @@ fn ip_la_box_ne_repond_pas() {
     assert_eq!(pc.appels(), ["cartes"]);
 }
 
+const EQ: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+const PERF: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
 #[test]
-fn energie() {
-    let pc = FauxPc::nouveau(Reglage {
-        plans: ["a1b2", "381b4222-f694-41f0-9685-ff5bb260df2e"].map(String::from).into(),
-        ..Reglage::default()
-    });
+fn energie_seulement_le_mode_actif() {
+    // Un mode de Windows actif : lui seul est remis à ses réglages d'origine, et reste actif
+    let pc = FauxPc::nouveau(Reglage { plan: Some(PERF.into()), ..Reglage::default() });
     let (r, j) = faire_sur(&pc, Demande::EnergieParDefaut);
-    assert_eq!(r.unwrap(), json!({ "actif_apres": "381b4222-f694-41f0-9685-ff5bb260df2e", "code": 0 }));
-    assert_eq!(pc.appels(), ["powercfg"]);
-    assert!(j[0].contains("a1b2 avant"));
-    for p in [Ok(1), Err("powercfg non lancé".to_string())] {
-        let pc = FauxPc::nouveau(Reglage { powercfg: p, ..Reglage::default() });
-        assert_eq!(faire_sur(&pc, Demande::EnergieParDefaut).0, Err(phrases::ENERGIE.into()));
-    }
+    assert_eq!(r.unwrap(), json!({ "actif_avant": PERF, "actif_apres": PERF, "remis": PERF }));
+    assert_eq!(pc.appels(), [format!("remettre {PERF}"), format!("activer {PERF}")]);
+    assert!(j[0].contains("remis à ses réglages d'origine"), "{j:?}");
+    // Un mode ajouté par une appli (Nevermind) ou sans réglages d'origine : gardé, « Utilisation normale » à la place
+    let ajoute = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+    let pc = FauxPc::nouveau(Reglage { plan: Some(ajoute.into()), ..Reglage::default() });
+    let (r, _) = faire_sur(&pc, Demande::EnergieParDefaut);
+    assert_eq!(r.unwrap(), json!({ "actif_avant": ajoute, "actif_apres": EQ, "remis": EQ }));
+    assert_eq!(pc.appels(), [format!("remettre {ajoute}"), format!("remettre {EQ}"), format!("activer {EQ}")]);
+    // Jamais rien d'effacé (pas de powercfg -restoredefaultschemes)
+    assert!(!pc.appels().iter().any(|a| a.contains("powercfg")));
+    // Échecs : mode actif illisible, « Utilisation normale » qui ne se remet pas
+    let pc = FauxPc::nouveau(Reglage { plan: None, ..Reglage::default() });
+    assert_eq!(faire_sur(&pc, Demande::EnergieParDefaut).0, Err(phrases::ENERGIE.into()));
+    assert!(pc.appels().is_empty());
+    let pc = FauxPc::nouveau(Reglage { plan: Some(ajoute.into()), plans_origine: Vec::new(), ..Reglage::default() });
+    assert_eq!(faire_sur(&pc, Demande::EnergieParDefaut).0, Err(phrases::ENERGIE.into()));
+    assert!(!pc.appels().iter().any(|a| a.starts_with("activer")));
 }
 
 #[test]

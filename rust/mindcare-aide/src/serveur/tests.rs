@@ -64,7 +64,7 @@ fn une_seule_reparation_a_la_fois() {
     o.store(false, Ordering::SeqCst);
     assert_eq!(reponse(&pc, &o, &j, r#"{"a":"energie.par-defaut"}"#)["ok"], true);
     assert!(!o.load(Ordering::SeqCst));
-    let pc = FauxPc::nouveau(Reglage { powercfg_panique: true, ..Reglage::default() });
+    let pc = FauxPc::nouveau(Reglage { energie_panique: true, ..Reglage::default() });
     let r = reponse(&pc, &o, &j, r#"{"a":"energie.par-defaut"}"#);
     assert_eq!(r["e"], actions::phrases::INTERNE);
     assert!(!o.load(Ordering::SeqCst), "la place est rendue après une panique");

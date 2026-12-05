@@ -128,8 +128,13 @@ pub fn page(etat: &Etat, cat: &Catalogue, e: &Enquete) -> Value {
         {
             manuels.extend(commandes(etat, c));
         }
-        let (milieu, montrer) =
-            super::reparer::blocs_test(etat.reparation_possible(e), etat.suivi_ici(e), manuels, gestes.len());
+        let (milieu, montrer) = super::reparer::blocs_test(
+            etat.reparation_possible(e),
+            etat.suivi_ici(e),
+            etat.confirmation_ici(e),
+            manuels,
+            gestes.len(),
+        );
         blocs.extend(milieu);
         reponses = montrer;
         // (la consigne de sécurité seulement pour les gestes sur le matériel, pas pour une manipulation dans Windows)

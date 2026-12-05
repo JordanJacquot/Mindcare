@@ -40,6 +40,19 @@ pub struct Catalogue {
     vide: Objet,
     /// Les pannes en texte simple pour la recherche, préparées à la première recherche.
     fiches: OnceLock<Vec<crate::recherche::Fiche>>,
+    /// L'édition de ce catalogue : l'empreinte de son texte ([`edition`])
+    edition: String,
+}
+
+/// L'édition d'un catalogue : l'empreinte FNV-1a sur 32 bits de son texte, sans les retours chariot (les mêmes que
+/// celles des juges : git peut changer les fins de ligne), en 8 chiffres hexadécimaux. Elle change dès que la liste
+/// des pannes change.
+pub fn edition(texte: &str) -> String {
+    let mut h: u32 = 2_166_136_261;
+    for b in texte.bytes().filter(|b| *b != 13) {
+        h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
+    }
+    format!("{h:08x}")
 }
 
 impl Catalogue {
@@ -56,13 +69,19 @@ impl Catalogue {
         };
         let pannes = objets("Pannes");
         let familles = objets("Familles");
-        Ok(Catalogue { racine, pannes, familles, vide: Objet::new(), fiches: OnceLock::new() })
+        Ok(Catalogue { racine, pannes, familles, vide: Objet::new(), fiches: OnceLock::new(), edition: edition(t) })
     }
 
     /// Lit enquetes.json sur le disque.
     pub fn lire_fichier(chemin: &Path) -> Result<Catalogue, String> {
         let octets = std::fs::read(chemin).map_err(|e| format!("{} illisible : {e}", chemin.display()))?;
         Catalogue::lire(&String::from_utf8_lossy(&octets))
+    }
+
+    /// L'édition de ce catalogue (gardée avec chaque enquête : une enquête finie n'est jamais recalculée avec une autre
+    /// liste de pannes).
+    pub fn edition(&self) -> &str {
+        &self.edition
     }
 
     /// Le fichier lui-même, pour lire ce que le moteur n'utilise pas (Version, Securite...).
@@ -222,5 +241,22 @@ impl Catalogue {
                 o
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod essais_edition {
+    use super::*;
+
+    #[test]
+    fn l_edition_change_avec_la_liste() {
+        let a = Catalogue::lire(r#"{ "Pannes": [{ "Id": "a" }] }"#).unwrap();
+        let b = Catalogue::lire(r#"{ "Pannes": [{ "Id": "b" }] }"#).unwrap();
+        assert_ne!(a.edition(), b.edition());
+        assert_eq!(a.edition().len(), 8);
+        // (les fins de ligne ne comptent pas : git peut les changer)
+        assert_eq!(edition("{\r\n}"), edition("{\n}"));
+        // La même empreinte que les juges (FNV-1a sur 32 bits) : celle d'un texte vide
+        assert_eq!(edition(""), "811c9dc5");
     }
 }

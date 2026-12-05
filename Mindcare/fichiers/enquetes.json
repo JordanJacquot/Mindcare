@@ -6317,14 +6317,14 @@
       "Aide": "Note avant le mot de passe de ton Wi-Fi (souvent écrit sous la box ou dessus) : il faudra le retaper.",
       "Gestes": [
         "Clic droit sur le bouton Démarrer (le logo Windows en bas), puis « Terminal (administrateur) » ou « Windows PowerShell (administrateur) ». Windows demande une autorisation : accepte.",
-        "Clique sur « Copier » à côté de la commande ci-dessous, puis dans la fenêtre noire : clic droit (ça colle), et touche Entrée. Le PC oublie tous les Wi-Fi enregistrés et se déconnecte : c'est normal.",
+        "Clique sur « Copier » à côté de la commande ci-dessous, puis dans la fenêtre noire : clic droit (ça colle), et touche Entrée. Le PC doit être connecté à ton Wi-Fi à ce moment-là : il oublie seulement celui-là (les autres restent) et se déconnecte, c'est normal.",
         "Clique sur l'icône du Wi-Fi en bas à droite, choisis ton Wi-Fi et tape son mot de passe.",
         "Sers-toi du PC une bonne demi-heure."
       ],
       "Commande": {
         "Admin": true,
         "Lignes": [
-          "netsh wlan delete profile name=*"
+          "$n = Get-NetAdapter | Where-Object PhysicalMediaType -eq 'Native 802.11' | ForEach-Object { (Get-NetConnectionProfile -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue).Name } | Select-Object -First 1; if ($n) { netsh wlan delete profile name=\"$n\" } else { 'Connecte-toi d''abord à ton Wi-Fi, puis recommence.' }"
         ]
       },
       "Reponses": [
@@ -6761,7 +6761,7 @@
       "Texte": "Vide les mises à jour téléchargées, puis réessaie",
       "Gestes": [
         "Clic droit sur le bouton Démarrer (le logo Windows en bas), puis « Terminal (administrateur) » ou « Windows PowerShell (administrateur) ». Windows demande une autorisation : accepte.",
-        "Clique sur « Copier » à côté de la commande ci-dessous, puis dans la fenêtre noire : clic droit (ça colle), et touche Entrée. Fais-le pour chaque ligne, dans l'ordre (la troisième renomme le dossier des mises à jour, Windows en refait un propre).",
+        "Clique sur « Copier » à côté de la commande ci-dessous, puis dans la fenêtre noire : clic droit (ça colle), et touche Entrée. Fais-le pour chaque ligne, dans l'ordre (la troisième efface le dossier mis de côté une fois d'avant, s'il y en a un ; la quatrième met de côté le dossier des mises à jour, Windows en refait un propre).",
         "Redémarre le PC, puis relance Windows Update."
       ],
       "Commande": {
@@ -6769,7 +6769,8 @@
         "Lignes": [
           "net stop wuauserv",
           "net stop bits",
-          "ren C:\\Windows\\SoftwareDistribution SoftwareDistribution.old",
+          "Remove-Item \"$env:windir\\SoftwareDistribution.old\" -Recurse -Force -ErrorAction SilentlyContinue",
+          "ren \"$env:windir\\SoftwareDistribution\" SoftwareDistribution.old",
           "net start wuauserv",
           "net start bits"
         ]
@@ -7054,7 +7055,7 @@
       "Texte": "Remets les réglages d'alimentation d'origine",
       "Gestes": [
         "Clic droit sur le bouton Démarrer (le logo Windows en bas), puis « Terminal (administrateur) » ou « Windows PowerShell (administrateur) ». Windows demande une autorisation : accepte.",
-        "Clique sur « Copier » à côté de la commande ci-dessous, puis dans la fenêtre noire : clic droit (ça colle), et touche Entrée.",
+        "Clique sur « Copier » à côté de la commande ci-dessous, puis dans la fenêtre noire : clic droit (ça colle), et touche Entrée. Attention : elle remet tous les modes d'alimentation d'origine et efface ceux qui ont été ajoutés (par exemple celui de Nevermind ou celui du fabricant du PC).",
         "Essaie de nouveau, pendant quelques jours."
       ],
       "Commande": {

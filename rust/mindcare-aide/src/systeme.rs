@@ -35,6 +35,8 @@ pub struct CarteWifi {
     /// Son identifiant (GUID), tel que Windows le donne
     pub id: String,
     pub profils: Vec<String>,
+    /// Le Wi-Fi auquel la carte est connectée en ce moment (le nom de son profil), s'il y en a un
+    pub connecte: Option<String>,
 }
 
 /// Les appels à Windows dont l'Aide se sert (après la vérification de la demande)
@@ -60,6 +62,9 @@ pub trait Systeme: Send + Sync + 'static {
     /// Les cartes Wi-Fi et leurs Wi-Fi enregistrés ; `Ok(None)` : pas de Wi-Fi sur ce PC (pas de service, ou aucune
     /// carte)
     fn wifi(&self) -> Result<Option<Vec<CarteWifi>>, String>;
+    /// Les Wi-Fi auxquels le PC s'est déjà connecté (le nom du réseau et la date de la dernière connexion,
+    /// « 2026-11-14T10:05:09 »), notés par Windows dans la liste de ses réseaux
+    fn wifi_derniers(&self) -> Vec<(String, String)>;
     /// Fait oublier ce Wi-Fi à cette carte
     fn wifi_oublier(&self, carte: &str, profil: &str) -> Result<(), String>;
 
@@ -72,8 +77,12 @@ pub trait Systeme: Send + Sync + 'static {
     fn ip_redemander(&self, index: u32, limite: Duration) -> Result<(), String>;
 
     // --- energie.par-defaut
-    /// `powercfg -restoredefaultschemes` (System32, sans fenêtre) : son code de sortie
-    fn powercfg_par_defaut(&self) -> Result<i32, String>;
+    /// Remet ce mode d'alimentation (son GUID) à ses réglages d'origine, sans toucher aux autres modes
+    /// (`PowerRestoreIndividualDefaultPowerScheme` : refusé pour un mode qui n'a pas de réglages d'origine, comme un
+    /// mode ajouté par une appli)
+    fn plan_remettre(&self, guid: &str) -> Result<(), String>;
+    /// Rend ce mode d'alimentation actif (`PowerSetActiveScheme`)
+    fn plan_activer(&self, guid: &str) -> Result<(), String>;
     /// Le mode d'alimentation actif (son GUID)
     fn plan_actif(&self) -> Option<String>;
 

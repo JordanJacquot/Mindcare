@@ -8,6 +8,7 @@ use serde_json::Value;
 use mindcare_assistant::Decision;
 use mindcare_dictee::Etat as EtatDictee;
 use mindcare_donnees::PreRempli;
+use mindcare_donnees::historique::gardee_telle_quelle;
 use mindcare_moteur::Catalogue;
 use mindcare_moteur::ps::{champ, champ_v, egal, tableau, texte, vrai};
 
@@ -33,6 +34,11 @@ pub mod ids {
     pub const COMMANDE: &str = "commande";
     /// « Le faire pour moi »
     pub const FAIRE: &str = "faire-pour-moi";
+    /// La question du Wi-Fi avant « Le faire pour moi » : « Oui, je l'ai », « Pas encore »
+    pub const FAIRE_OUI: &str = "faire-pour-moi-oui";
+    pub const FAIRE_NON: &str = "faire-pour-moi-non";
+    /// « Refaire l'enquête » (une enquête finie gardée telle quelle : la même panne, depuis le début)
+    pub const REFAIRE: &str = "refaire-enquete";
     /// « Ouvrir Windows Update », une fois les mises à jour mises de côté
     pub const WINDOWS_UPDATE: &str = "windows-update";
     /// « Ouvrir Nevermind », « L'installer avec Mindset » (la réponse d'une panne de jeu, dans Mindset)
@@ -154,6 +160,10 @@ impl Etat {
             },
             ia::AUCUNE => self.pour_etre_sur_choisi(cat, -1, nouvel_id),
             REPRENDRE | DERNIERE => self.reprendre(cat),
+            ids::REFAIRE => match self.gardee.as_ref().map(|d| texte(champ(d, "Panne"))) {
+                Some(panne) => self.commencer(cat, &panne, None, nouvel_id),
+                None => vec![Effet::rafraichir()],
+            },
             ids::REP | ids::NSP => {
                 let n = if id == ids::NSP { Some(-1) } else { entier(valeur) };
                 let Some(Vue::Etape(e)) = self.vue(cat) else { return vec![Effet::rafraichir()] };
@@ -205,9 +215,14 @@ impl Etat {
                     None => vec![Effet::rafraichir()],
                 }
             }
-            ids::FAIRE | ids::WINDOWS_UPDATE => {
+            ids::FAIRE | ids::WINDOWS_UPDATE | ids::FAIRE_OUI | ids::FAIRE_NON => {
                 let Some(Vue::Etape(e)) = self.vue(cat) else { return vec![Effet::rafraichir()] };
-                if id == ids::FAIRE { self.faire_pour_moi(&e) } else { self.ouvrir_windows_update(&e) }
+                match id {
+                    ids::FAIRE => self.faire_pour_moi(&e),
+                    ids::FAIRE_OUI => self.reponse_confirmation(&e, true),
+                    ids::FAIRE_NON => self.reponse_confirmation(&e, false),
+                    _ => self.ouvrir_windows_update(&e),
+                }
             }
             ids::OUVRIR => self.ouvrir_appli(cat),
             ids::PLUS_TARD => {
@@ -277,6 +292,15 @@ impl Etat {
         // (une enquête finie revue garde ses propres indices : seule une enquête pas finie relit Windows)
         self.oublier_indices_perimes();
         self.nouvelle_page_enquete();
+        // (finie avec une autre liste de pannes : sa réponse d'alors, telle quelle, jamais recalculée)
+        if let Some(d) = d.clone().filter(|d| gardee_telle_quelle(d, cat.edition())) {
+            self.retour_accueil();
+            self.gardee = Some(d);
+            return vec![
+                Effet::Journal(format!("Enquête {id} revue telle quelle (une autre liste de pannes depuis)")),
+                Effet::afficher(ecrans::ENQUETE),
+            ];
+        }
         match self.en_cours.preparer_reprise(cat, &id, d.as_ref()) {
             Ok(ligne) => {
                 let mut effets = vec![Effet::Journal(ligne)];
@@ -430,7 +454,10 @@ impl Etat {
 
     /// `Undo-Choix` : la réponse d'avant ; à la première question, la famille de la panne.
     fn precedent(&mut self, cat: &Catalogue) -> Vec<Effet> {
-        let Some(panne) = self.en_cours.panne.as_ref() else { return vec![Effet::afficher(ecrans::ACCUEIL)] };
+        let Some(panne) = self.en_cours.panne.as_ref() else {
+            self.gardee = None;
+            return vec![Effet::afficher(ecrans::ACCUEIL)];
+        };
         if self.en_cours.choix.is_empty() {
             let famille = texte(champ(panne, "Famille"));
             self.retour_accueil();

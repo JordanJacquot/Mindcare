@@ -582,3 +582,38 @@ fn avec_l_aide_rate_sa_phrase_telle_quelle() {
     assert_eq!(blocs(b.enquete(), "verdict")[0]["titre"], x::RATE_RIEN);
     assert_eq!(b.etat.reparation.as_ref().unwrap().message, None);
 }
+
+#[test]
+fn le_wifi_demande_le_mot_de_passe_avant() {
+    let mut b = banc_avec_aide("test-profil-wifi");
+    // Le clic ne lance rien : la question d'abord
+    let effets = b.action(ids::FAIRE, Value::Null, ecrans::ENQUETE);
+    assert!(!effets.iter().any(|e| matches!(e, Effet::Reparer(_))), "{effets:?}");
+    assert!(b.reparations.is_empty());
+    b.propre();
+    let page = b.enquete().clone();
+    assert!(blocs(&page, "ligne").iter().any(|l| l["texte"] == x::WIFI_QUESTION), "{page}");
+    let boutons = blocs(&page, "bouton");
+    assert!(boutons.iter().any(|bt| bt["id"] == ids::FAIRE_OUI && bt["texte"] == x::WIFI_OUI));
+    assert!(boutons.iter().any(|bt| bt["id"] == ids::FAIRE_NON && bt["texte"] == x::WIFI_PAS_ENCORE));
+    assert!(bouton(&page).is_none(), "le bouton « Le faire pour moi » remplacé par la question");
+    assert!(b.toutes_acceptees().is_empty());
+    // « Pas encore » : rien de lancé, le bouton revient
+    b.action(ids::FAIRE_NON, Value::Null, ecrans::ENQUETE);
+    assert!(b.reparations.is_empty());
+    b.propre();
+    assert!(bouton(b.enquete()).is_some());
+    // « Oui, je l'ai » sans question posée : rien
+    b.action(ids::FAIRE_OUI, Value::Null, ecrans::ENQUETE);
+    assert!(b.reparations.is_empty());
+    // La question, puis « Oui, je l'ai » : l'action part, une seule fois
+    b.action(ids::FAIRE, Value::Null, ecrans::ENQUETE);
+    let effets = b.action(ids::FAIRE_OUI, Value::Null, ecrans::ENQUETE);
+    assert!(effets.contains(&Effet::Reparer(Reparation::ProfilWifi)), "{effets:?}");
+    b.action(ids::FAIRE_OUI, Value::Null, ecrans::ENQUETE);
+    assert_eq!(b.reparations, [Reparation::ProfilWifi]);
+    // (les autres actions partent toujours au premier clic)
+    let mut b = banc_avec_aide("test-ipconfig");
+    b.action(ids::FAIRE, Value::Null, ecrans::ENQUETE);
+    assert_eq!(b.reparations, [Reparation::AdresseIp]);
+}

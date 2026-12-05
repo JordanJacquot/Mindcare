@@ -820,6 +820,8 @@ impl Branchement {
             }
             Effet::EnregistrerEnquete => {
                 if let Some(cat) = cat.as_deref() {
+                    // (l'édition de la liste de pannes, gardée avec l'enquête)
+                    monde.donnees.historique.edition = Some(cat.edition().to_string());
                     if let Some((e, jour)) = self.pages.enquete_a_enregistrer(cat) {
                         self.pages.en_cours.enregistrer(cat, monde.donnees, e, &jour);
                     }

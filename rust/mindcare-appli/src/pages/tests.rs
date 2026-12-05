@@ -186,6 +186,7 @@ impl Banc {
                 Effet::Message { texte, bravo } => self.messages.push((texte, bravo)),
                 Effet::Journal(l) => self.journal.push(l),
                 Effet::EnregistrerEnquete => {
+                    self.donnees.historique.edition = Some(cat().edition().to_string());
                     let (e, jour) = self.etat.enquete_a_enregistrer(cat()).expect("une enquête prête à enregistrer");
                     self.etat.en_cours.enregistrer(cat(), &mut self.donnees, e, &jour);
                     self.etat.historique = self.donnees.historique.liste.clone();
@@ -1457,6 +1458,56 @@ fn reprendre_une_enquete_et_revoir_la_derniere() {
     b.action("changer:1", Value::Null, ecrans::ENQUETE);
     assert_eq!(b.etat.en_cours.choix, choix[..1]);
     b.propre();
+}
+
+#[test]
+fn une_enquete_finie_avec_une_autre_liste_reste_telle_quelle() {
+    let (panne, choix) = chercher_parcours(|_, e| genre(e) == Some(TypeVerdict::Trouve) && e.faits.len() >= 2).unwrap();
+    let mut b = Banc::nouveau(Some(IndicesGardes::default()));
+    b.commencer(&panne);
+    b.repondre(&choix);
+    // (l'édition de la liste est gardée avec l'enquête)
+    assert_eq!(texte(champ(&b.etat.historique[0], "Edition")), cat().edition());
+    b.action(ids::ACCUEIL, Value::Null, ecrans::ENQUETE);
+    // Même liste : revue comme avant (recalculée)
+    b.action(super::accueil::DERNIERE, Value::Null, ecrans::ACCUEIL);
+    verifier_reponse(&b, &panne, &choix, None);
+    assert!(b.etat.gardee.is_none());
+    b.action(ids::ACCUEIL, Value::Null, ecrans::ENQUETE);
+    // Une autre liste depuis (ou pas d'édition gardée) : la réponse d'alors, telle quelle, jamais recalculée
+    for edition in [Some("00000000"), None] {
+        let mut d = b.etat.historique[0].clone();
+        match edition {
+            Some(e) => d.insert("Edition".into(), json!(e)),
+            None => d.remove("Edition"),
+        };
+        d.insert("Titre".into(), json!("La réponse trouvée avec l'ancienne liste"));
+        b.etat.historique[0] = d.clone();
+        b.action(super::accueil::DERNIERE, Value::Null, ecrans::ACCUEIL);
+        assert_eq!(b.ecran.as_deref(), Some(ecrans::ENQUETE));
+        assert!(b.vue().is_none(), "pas d'enquête rejouée");
+        let page = b.enquete().clone();
+        let v = blocs(&page, "verdict");
+        assert_eq!(v[0]["titre"], "La réponse trouvée avec l'ancienne liste");
+        assert_eq!(v[0]["surtitre"], super::reponse::textes_gardee::SURTITRE);
+        assert!(toutes_acceptees(&b.etat, &b.json).is_empty());
+        assert_eq!(b.etat.historique[0], d, "l'enquête gardée n'est pas changée");
+        assert!(b.journal.iter().any(|l| l.ends_with("revue telle quelle (une autre liste de pannes depuis)")));
+        // Retour (B) : l'accueil
+        b.action(ids::RETOUR, Value::Null, ecrans::ENQUETE);
+        assert!(b.etat.gardee.is_none());
+    }
+    // « Refaire l'enquête » : la même panne, depuis le début
+    b.action(super::accueil::DERNIERE, Value::Null, ecrans::ACCUEIL);
+    b.action(ids::REFAIRE, Value::Null, ecrans::ENQUETE);
+    assert!(b.etat.gardee.is_none());
+    assert_eq!(b.etat.en_cours.panne.as_ref().map(|p| t(p, "Id")), Some(panne.clone()));
+    assert!(b.etat.en_cours.choix.is_empty());
+    // (une enquête pas finie est toujours reprise, réponse par réponse)
+    assert!(!mindcare_donnees::historique::gardee_telle_quelle(
+        json!({ "Fini": false, "Titre": "", "Edition": "00000000" }).as_object().unwrap(),
+        cat().edition()
+    ));
 }
 
 #[test]

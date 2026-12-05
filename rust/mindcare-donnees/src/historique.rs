@@ -3,7 +3,9 @@
 //!
 //! Une enquête gardée : { Id, Panne, Choix, Reponses ([{ Etape, Reponse }] : chaque réponse avec l'Id de sa question),
 //! Debut, Maj (dates), Fini, Suspect (trouvé), Titre (la réponse), Indices (finie : ce que Windows avait noté, pour la
-//! revoir à l'identique) }. Le fichier : { Version: 2, Diagnostics: [...] }.
+//! revoir à l'identique), Edition (l'édition du catalogue de pannes avec laquelle elle a été enregistrée, seulement
+//! en Rust : une enquête finie n'est jamais recalculée avec une autre liste de pannes) }. Le fichier : { Version: 2,
+//! Diagnostics: [...] }.
 //!
 //! Les anciens formats se lisent aussi : version 1 (Choix et Causes, sans Suspect ni Titre), version 2 sans Reponses
 //! (réponses rejouées par leur place) ni Indices. Les enquêtes lues sont gardées telles quelles (tous leurs champs),
@@ -162,6 +164,9 @@ pub struct Historique {
     pub liste: Vec<Objet>,
     /// (les enquêtes enregistrées depuis la lecture : gardées si le fichier était pris au lancement)
     changes: HashSet<String>,
+    /// L'édition du catalogue de pannes, gardée avec chaque enquête enregistrée (`Edition`) ; `None` : pas gardée
+    /// (comme le PowerShell, pour les juges)
+    pub edition: Option<String>,
 }
 
 /// `$d.Id -and $d.Panne` : une enquête gardée valable.
@@ -192,7 +197,7 @@ fn texte_reponses(v: Option<&Value>) -> String {
 impl Historique {
     /// Un historique vide (avant `lire`).
     pub fn nouveau(fichier: &Path) -> Historique {
-        Historique { fichier: fichier.to_path_buf(), liste: Vec::new(), changes: HashSet::new() }
+        Historique { fichier: fichier.to_path_buf(), liste: Vec::new(), changes: HashSet::new(), edition: None }
     }
 
     pub fn fichier(&self) -> &Path {
@@ -266,6 +271,9 @@ impl Historique {
             d.insert("Fini".into(), json!(e.fini));
             d.insert("Suspect".into(), json!(e.suspect.unwrap_or_default()));
             d.insert("Titre".into(), json!(e.titre));
+            if let Some(ed) = &self.edition {
+                d.insert("Edition".into(), json!(ed));
+            }
             if e.fini
                 && let Some(i) = e.indices
                 && !i.is_empty()
@@ -282,6 +290,13 @@ impl Historique {
         }
         true
     }
+}
+
+/// Une enquête finie gardée, à montrer telle quelle sans la recalculer : enregistrée avec une autre édition du
+/// catalogue de pannes que `edition` (ou avant que l'édition soit gardée), et qui a sa réponse (`Titre`). Les
+/// réponses gardées pourraient mener ailleurs avec la nouvelle liste : sa réponse d'alors ne doit pas changer.
+pub fn gardee_telle_quelle(d: &Objet, edition: &str) -> bool {
+    vrai(champ(d, "Fini")) && vrai(champ(d, "Titre")) && !egal(&texte(champ(d, "Edition")), edition)
 }
 
 /// Ce que dit une enquête gardée (`Get-DiagnosticInfo`) : sa panne (absente d'une ancienne version : elle n'est plus
@@ -306,4 +321,25 @@ pub fn info_diagnostic<'a>(cat: Option<&'a Catalogue>, d: &Objet) -> InfoDiagnos
         "à faire vérifier".to_string()
     };
     InfoDiagnostic { panne, suspect, phrase }
+}
+
+#[cfg(test)]
+mod essais_edition {
+    use super::*;
+
+    fn d(v: Value) -> Objet {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn finie_avec_une_autre_liste_gardee_telle_quelle() {
+        let ed = "1a2b3c4d";
+        assert!(!gardee_telle_quelle(&d(json!({ "Fini": true, "Titre": "Le disque", "Edition": ed })), ed));
+        assert!(gardee_telle_quelle(&d(json!({ "Fini": true, "Titre": "Le disque", "Edition": "99999999" })), ed));
+        // (gardée avant l'édition : on ne sait pas avec quelle liste, elle n'est pas recalculée non plus)
+        assert!(gardee_telle_quelle(&d(json!({ "Fini": true, "Titre": "Le disque" })), ed));
+        // Pas finie, ou sans réponse gardée (ancien format) : rejouée comme avant
+        assert!(!gardee_telle_quelle(&d(json!({ "Fini": false, "Titre": "", "Edition": "99999999" })), ed));
+        assert!(!gardee_telle_quelle(&d(json!({ "Fini": true, "Choix": [0, 1] })), ed));
+    }
 }
